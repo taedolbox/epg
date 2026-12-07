@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block content %}
+
+{{ macros.m_button_group([['globalSettingSaveBtn', '설정 저장'], ['globalOneExecuteBtn', '1회 실행'], ['globalImmediatelyExecuteBtn', '즉시 실행']])}}
+{{ macros.m_row_start('5') }}
+{{ macros.m_row_end() }}
+
+<nav>
+  {{ macros.m_tab_head_start() }}
+    {{ macros.m_tab_head('normal', '상태', true) }}
+    {{ macros.m_tab_head('auto', '자동 & 기타', false) }}
+  {{ macros.m_tab_head_end() }}
+</nav>
+
+<form id='setting' name='setting'>
+  <div class="tab-content" id="nav-tabContent">
+    {{ macros.m_tab_content_start('normal', true) }}
+
+      {% set src = arg['status']['source'] %}
+      {% set st = arg['status']['state'] %}
+      {{ macros.info_text('source_path', 'MyEPG 원본 XML', value=(src['path'] if src['exists'] else '없음 (myepg 플러그인을 설치/실행해 주세요)')) }}
+      {% if src['exists'] %}
+        {{ macros.info_text('source_info', '원본 정보', value=(src['mtime']|string) + ' / ' + ('%.1f'|format(src['size'] / 1048576)) + ' MB') }}
+      {% endif %}
+      {{ macros.info_text('last_synced', '마지막 동기화', value=(st['last_synced_at'] if st['last_synced_at'] is defined else '-')) }}
+      {{ macros.info_text('last_summary', '마지막 결과', value=(st['last_summary'] if st['last_summary'] is defined else '-')) }}
+
+      {% for name, label in [('hdhomerun', 'EPG for HDHomeRun'), ('alive', 'EPG for ALive'), ('alive_all', 'EPG for ALive All')] %}
+        {% set f = arg['status']['files'][name] %}
+        {{ macros.info_text_go(name, label, value=arg[name]) }}
+        {{ macros.info_text_and_buttons(name + '_file', '',
+            [['make_' + name + '_btn', '다시 만들기'], ['force_' + name + '_btn', '강제 재생성']],
+            value=((f['mtime'] + ' / ' + ('%.1f'|format(f['size'] / 1048576)) + ' MB') if f['exists'] else '파일 없음'),
+            desc=None) }}
+      {% endfor %}
+
+    {{ macros.m_tab_content_end() }}
+
+    {{ macros.m_tab_content_start('auto', false) }}
+      {{ macros.global_setting_scheduler_button(arg['is_include'], arg['is_running']) }}
+      {{ macros.setting_input_text('xml_interval', '스케쥴링 실행 정보', value=arg['xml_interval'], col='3', desc=['Cron 형식. 기본 0 4 * * * (매일 04:00)', 'myepg 스케쥴러(기본 03:00) 이후에 실행되도록 두세요.']) }}
+      {{ macros.setting_checkbox('xml_auto_start', '시작시 자동실행', value=arg['xml_auto_start'], desc=['On : FlaskFarm 시작 시 스케쥴러에 자동 등록됩니다.']) }}
+      {{ macros.setting_input_text('xml_source_path', 'MyEPG XML 경로', value=arg['xml_source_path'], col='7', desc=['비워두면 자동 탐색: /data/plugins/myepg/file/xmltv.xml', '직접 지정할 때만 입력하세요.']) }}
+      {{ macros.setting_input_text('xml_source_url', 'MyEPG XML URL', value=arg['xml_source_url'], col='7', desc=['사용 시 경로보다 우선합니다. 비워두면 사용 안 함.']) }}
+      {{ macros.setting_input_text('xml_min_match_ratio', '최소 채널 매칭 비율', value=arg['xml_min_match_ratio'], col='2', desc=['이 비율보다 매칭이 적으면 실패로 보고 기존 파일을 유지합니다. (0.0 ~ 1.0)']) }}
+      {{ macros.setting_input_text('xml_output_dir', '결과 폴더', value=arg['xml_output_dir'], col='5', desc=['기본 /data/xmltv']) }}
+      {{ macros.setting_input_text('xml_template_dir', '템플릿(.tpl) 폴더', value=arg['xml_template_dir'], col='5', desc=['기본 /data/xmltv']) }}
+    {{ macros.m_tab_content_end() }}
+  </div><!--tab-content-->
+</form>
+
+<script type="text/javascript">
+$(document).ready(function(){
+});
+
+{% for name in ['hdhomerun', 'alive', 'alive_all'] %}
+$("body").on('click', '#make_{{ name }}_btn', function(e){
+  e.preventDefault();
+  globalSendCommand('make', '{{ name }}');
+});
+$("body").on('click', '#force_{{ name }}_btn', function(e){
+  e.preventDefault();
+  globalSendCommand('force', '{{ name }}');
+});
+{% endfor %}
+
+</script>
+{% endblock %}

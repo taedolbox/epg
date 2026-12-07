@@ -1,0 +1,6 @@
+title: "EPG (taedolbox)"
+version: "1.0.5-taedolbox.1"
+package_name: "epg"
+developer: "taedolbox"
+description: "MyEPG XMLTV 기반 EPG 생성 (HDHomeRun/Alive)"
+home: "https://github.com/taedolbox/epg"

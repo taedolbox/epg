@@ -1,0 +1,14 @@
+{
+  "1TV": ["KBS1", "KBS 1TV", "KBS1TV", "KBS1 HD"],
+  "2TV": ["KBS2", "KBS 2TV", "KBS2TV", "KBS2 HD"],
+  "EBS": ["EBS1", "EBS 1TV", "EBS1TV"],
+  "EBS2": ["EBS2", "EBS 2TV", "EBS2TV"],
+  "OBS": ["OBS", "OBS경인TV", "OBS 경인TV"],
+  "SBS": ["SBS", "SBS TV"],
+  "MBC": ["MBC", "MBC TV"],
+  "MBC every1": ["MBC every1", "MBC에브리원"],
+  "MBC M": ["MBC M", "MBC뮤직"],
+  "MBC DRAMA": ["MBC DRAMA", "MBC드라마"],
+  "JTBC2": ["JTBC2", "JTBC 2"],
+  "JTBC4": ["JTBC4", "JTBC 4"]
+}
