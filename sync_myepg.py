@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import threading
+import time
 import traceback
 from collections import defaultdict
 from datetime import datetime
@@ -167,9 +168,23 @@ def _read_source():
             'MyEPG XMLTV source not found. candidates: ' + ', '.join(DEFAULT_SOURCE_CANDIDATES)
         )
 
-    with open(path, 'rb') as fp:
-        data = fp.read()
-    stat = os.stat(path)
+    # myepg가 파일을 쓰는 도중에 읽으면 반쪽짜리 XML을 읽을 수 있다.
+    # 읽기 전/후 크기와 mtime이 같을 때만 정상으로 본다.
+    data = None
+    stat = None
+    for attempt in range(3):
+        stat1 = os.stat(path)
+        with open(path, 'rb') as fp:
+            data = fp.read()
+        stat2 = os.stat(path)
+        if stat1.st_size == stat2.st_size and stat1.st_mtime_ns == stat2.st_mtime_ns:
+            stat = stat2
+            break
+        logger.info('[EPG-SYNC] source is being written, retry %s/3', attempt + 1)
+        time.sleep(5)
+    if stat is None:
+        raise RuntimeError('source file is being written by myepg (unstable)')
+
     return data, {'type': 'file', 'path': path, 'size': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
 
 
