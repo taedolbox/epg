@@ -58,7 +58,7 @@ try:
     try:
         if P.ModelSetting.get('xml_db_version') != '2':
             P.ModelSetting.set('xml_db_version', '2')
-            P.ModelSetting.set('xml_interval', '0 4 * * *')
+            P.ModelSetting.set('xml_interval', '0 */2 * * *')
             P.ModelSetting.set('xml_auto_start', 'True')
             P.logger.info('[EPG] settings migrated to auto-sync defaults')
     except Exception as e:

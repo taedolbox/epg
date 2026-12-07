@@ -13,7 +13,7 @@ class ModuleXml(PluginModuleBase):
         self.db_default = {
             f'{self.name}_db_version': '2',
             f'{self.name}_auto_start': 'True',
-            f'{self.name}_interval': '0 4 * * *',
+            f'{self.name}_interval': '0 */2 * * *',
             # 비워두면 /data/plugins/myepg/file/xmltv.xml 등을 자동 탐색
             'xml_source_path': '',
             'xml_source_url': '',

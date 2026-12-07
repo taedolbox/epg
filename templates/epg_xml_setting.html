@@ -38,7 +38,7 @@
 
     {{ macros.m_tab_content_start('auto', false) }}
       {{ macros.global_setting_scheduler_button(arg['is_include'], arg['is_running']) }}
-      {{ macros.setting_input_text('xml_interval', '스케쥴링 실행 정보', value=arg['xml_interval'], col='3', desc=['Cron 형식. 기본 0 4 * * * (매일 04:00)', 'myepg 스케쥴러(기본 03:00) 이후에 실행되도록 두세요.']) }}
+      {{ macros.setting_input_text('xml_interval', '스케쥴링 실행 정보', value=arg['xml_interval'], col='3', desc=['Cron 형식. 기본 0 */2 * * * (2시간마다)', '원본 XML이 바뀌지 않았으면 자동으로 SKIP 합니다.', 'myepg 스케쥴러(기본 03:00)보다 여유 있게 두면 됩니다.']) }}
       {{ macros.setting_checkbox('xml_auto_start', '시작시 자동실행', value=arg['xml_auto_start'], desc=['On : FlaskFarm 시작 시 스케쥴러에 자동 등록됩니다.']) }}
       {{ macros.setting_input_text('xml_source_path', 'MyEPG XML 경로', value=arg['xml_source_path'], col='7', desc=['비워두면 자동 탐색: /data/plugins/myepg/file/xmltv.xml', '직접 지정할 때만 입력하세요.']) }}
       {{ macros.setting_input_text('xml_source_url', 'MyEPG XML URL', value=arg['xml_source_url'], col='7', desc=['사용 시 경로보다 우선합니다. 비워두면 사용 안 함.']) }}
