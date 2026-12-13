@@ -38,6 +38,20 @@ def norm(name):
     return value
 
 
+def similar(left, right):
+    """정규화된 두 이름이 같은 채널의 표기 차이로 볼 수 있는지."""
+    if not left or not right:
+        return False
+    if left == right or left in right or right in left:
+        return True
+    common = 0
+    for char_a, char_b in zip(left, right):
+        if char_a != char_b:
+            break
+        common += 1
+    return common >= 2
+
+
 def is_channel_number(name):
     text = str(name or '').strip()
     if not text:
@@ -273,6 +287,13 @@ def main():
     if not channels:
         print('\n[안내] hdhomerun_ff 채널이 없습니다.')
         return 0
+    show_all = '--all' in sys.argv[1:]
+    if not show_all:
+        usable = [c for c in channels if str(c.get('enabled', 1)) not in ('0', 'False', 'false')]
+        if usable:
+            print(f'\n[안내] 사용 중인 채널 {len(usable)}개만 표시합니다.'
+                  f' (미사용 {len(channels) - len(usable)}개는 --all 로 확인)')
+            channels = usable
 
     source_names, votes = read_source(SOURCE_PATH)
     print(f'\n원본 채널 {len(source_names)}개 / 지문 {len(votes)}건 ({SOURCE_PATH})')
@@ -298,7 +319,12 @@ def main():
             if matched:
                 verdict = '일치'
             elif counts:
-                verdict = '다른채널'
+                # 표기만 다른 같은 채널인지 확인한다 (예: tvN스토리 / tvN STORY).
+                names = [name for sid in counts for name in source_names.get(sid, [])]
+                if any(similar(key, norm(name)) for key in channel_keys for name in names):
+                    verdict = '이름차이'
+                else:
+                    verdict = '이름다름'
             else:
                 verdict = '지문없음'
             source_name = ''
@@ -332,8 +358,11 @@ def main():
               f'{row["detail"]}')
 
     print()
-    print('요약: ' + ' · '.join(f'{key} {value}개' for key, value in summary.most_common()))
-    wrong = [row for row in rows if row['verdict'] in ('다른채널', '지문없음')]
+    order = ['일치', '이름차이', '이름다름', '지문없음', '편성 없음', 'EPG 미연결']
+    parts = [f'{key} {summary[key]}개' for key in order if summary.get(key)]
+    print('요약: ' + ' · '.join(parts))
+
+    wrong = [row for row in rows if row['verdict'] in ('이름다름', '지문없음')]
     if wrong:
         print()
         print(f'[확인 필요] {len(wrong)}개 채널의 편성이 다른 채널 것으로 보입니다.')
@@ -341,6 +370,9 @@ def main():
             channel = row['channel']
             print(f'  {channel.get("guide_number") or "-":<7}{channel.get("display_name")}'
                   f' -> 원본 {row["source"] or "(출처 불명)"} / {row["detail"]}')
+    else:
+        print()
+        print('[정상] 다른 채널 편성이 섞인 곳은 없습니다.')
     return len(wrong)
 
 
