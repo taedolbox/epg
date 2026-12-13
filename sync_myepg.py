@@ -102,6 +102,25 @@ def _norm(name):
     return value
 
 
+def _is_channel_number(name):
+    """채널 번호(14, 14.1, '채널 7')처럼 이름이 아닌 값을 걸러낸다.
+
+    epg2xml은 display-name에 채널 번호를 함께 넣는다. 이 값을 이름처럼 쓰면
+    서로 다른 편성표의 같은 번호끼리(예: hdhomerun 14번 KBS1 <-> KT 14번 홈&쇼핑)
+    잘못 연결되므로 매칭 대상에서 제외한다.
+    """
+    text = str(name or '').strip()
+    if not text:
+        return True
+    if text.lower() in ('unknown', 'none', 'null', '0'):
+        return True
+    if re.fullmatch(r'[\d.\-~]+', text):
+        return True
+    if re.fullmatch(r'(?:ch|channel|채널|program|방송)?\s*[\d.\-~]+', text, re.I):
+        return True
+    return _norm(text).isdigit()
+
+
 def _load_aliases(path):
     aliases = {k: list(v) for k, v in BUILTIN_ALIASES.items()}
     try:
@@ -202,12 +221,14 @@ def _source_index(root):
         if not cid:
             continue
         by_id[cid] = channel
-        names = []
+        # 실제 표시 이름만 이름 매칭에 사용한다. 채널 번호와 id는 이름이 아니므로
+        # 넣지 않는다. (번호끼리 잘못 연결되는 것을 막는다)
         for display in channel.findall('display-name'):
-            if display.text and display.text.strip():
-                names.append(display.text.strip())
-        names.append(cid)
-        for name in names:
+            if not display.text or not display.text.strip():
+                continue
+            name = display.text.strip()
+            if _is_channel_number(name):
+                continue
             key = _norm(name)
             if key and key not in by_name:
                 by_name[key] = channel
@@ -242,7 +263,7 @@ def _extra_candidates(target, template_channel, hdhr_map):
     if channel is None:
         return []
     values = []
-    for attr in ('match_epg_name', 'for_epg_name', 'scan_name', 'group_name'):
+    for attr in ('match_epg_name', 'for_epg_name', 'scan_name'):
         value = getattr(channel, attr, None)
         if value:
             values.append(str(value))
@@ -251,15 +272,18 @@ def _extra_candidates(target, template_channel, hdhr_map):
 
 def _match_channel(template_channel, source_by_name, alias_lookup, extras):
     candidates = []
-    cid = template_channel.get('id')
-    if cid:
-        candidates.append(cid)
+    # 1순위: 템플릿의 실제 표시 이름
     for display in template_channel.findall('display-name'):
         if display.text and display.text.strip():
             candidates.append(display.text.strip())
+    # 2순위: hdhomerun 쪽에서 알고 있는 EPG 이름 / 스캔 이름
     for extra in extras:
         if extra not in candidates:
             candidates.append(extra)
+    # 3순위: 템플릿 id. 단, 숫자(채널 번호)는 이름이 아니므로 제외한다.
+    cid = template_channel.get('id')
+    if cid and not _is_channel_number(cid) and cid not in candidates:
+        candidates.append(str(cid))
 
     for candidate in candidates:
         key = _norm(candidate)
