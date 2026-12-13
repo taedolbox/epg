@@ -19,6 +19,7 @@ import argparse
 import os
 import re
 import sys
+import time
 import unicodedata
 from collections import Counter, defaultdict
 
@@ -55,62 +56,53 @@ def first_text(element, name):
     return ''
 
 
-def iter_top_level(path):
-    """channel / programme 요소만 순서대로 돌려준다."""
+def _lxml_root(ET, path):
+    """lxml 로 root 를 얻는다. 실패하면 앞부분/인코딩을 보정해 재시도."""
+    parser = ET.XMLParser(recover=True, huge_tree=True)
     try:
-        from lxml import etree as ET
-    except ImportError:
-        ET = None
+        return ET.parse(path, parser=parser).getroot()
+    except Exception as exc:
+        print(f'  [안내] 기본 파싱 실패: {type(exc).__name__}: {exc}')
 
-    if ET is not None:
+    # 1) BOM/앞쪽 잡문자(로그 등) 건너뛰고 파일 스트림으로 파싱
+    try:
+        with open(path, 'rb') as fp:
+            head = fp.read(65536)
+            position = head.find(b'<')
+            fp.seek(position if position > 0 else 0)
+            parser = ET.XMLParser(recover=True, huge_tree=True)
+            return ET.parse(fp, parser=parser).getroot()
+    except Exception as exc:
+        print(f'  [안내] 앞부분 보정 후 파싱 실패: {type(exc).__name__}: {exc}')
+
+    # 2) XML 선언의 인코딩이 실제 바이트와 다를 때: UTF-8 로 재해석
+    try:
+        size = os.path.getsize(path)
+        if size > 400 * 1024 * 1024:
+            print('  [안내] 파일이 너무 커서 인코딩 보정을 건너뜁니다.')
+            return None
+        with open(path, 'rb') as fp:
+            raw = fp.read()
+        text = raw.decode('utf-8', 'replace')
+        text = re.sub(r'^\s*<\?xml[^>]*\?>', '<?xml version="1.0" encoding="UTF-8"?>', text, count=1)
         parser = ET.XMLParser(recover=True, huge_tree=True)
-        root = ET.parse(path, parser=parser).getroot()
-        for element in root:
-            tag = local_name(element.tag)
-            if tag in ('channel', 'programme'):
-                yield tag, element
-        return
-
-    import xml.etree.ElementTree as ET2
-    stack = []
-    for event, element in ET2.iterparse(path, events=('start', 'end')):
-        if event == 'start':
-            stack.append(element)
-            continue
-        if stack:
-            stack.pop()
-        tag = local_name(element.tag)
-        if tag in ('channel', 'programme') and stack:
-            yield tag, element
-            element.clear()
-            try:
-                stack[-1].remove(element)
-            except Exception:
-                pass
+        return ET.fromstring(text.encode('utf-8'), parser=parser)
+    except Exception as exc:
+        print(f'  [안내] 인코딩 보정 후 파싱 실패: {type(exc).__name__}: {exc}')
+    return None
 
 
-def norm(value):
-    text = unicodedata.normalize('NFKC', str(value or '')).strip().lower()
-    text = re.sub(r'[\s\-_./()\[\]{}]+', '', text)
-    for suffix in ('fhd', 'uhd', 'hd'):
-        if text.endswith(suffix) and len(text) > len(suffix):
-            return text[:-len(suffix)]
-    return text
-
-
-def read_channels(path):
-    """channels(id->display names), programmes(id->[(start, stop, title)])."""
+def _collect_from_root(root):
     channels = {}
     programmes = defaultdict(list)
     orphan = 0
-    for tag, element in iter_top_level(path):
+    for element in root:
+        tag = local_name(element.tag)
         if tag == 'channel':
             cid = (element.get('id') or '').strip()
-            if not cid:
-                continue
-            names = child_texts(element, 'display-name') or [cid]
-            channels.setdefault(cid, names)
-        else:
+            if cid:
+                channels.setdefault(cid, child_texts(element, 'display-name') or [cid])
+        elif tag == 'programme':
             cid = (element.get('channel') or '').strip()
             if not cid:
                 orphan += 1
@@ -123,6 +115,75 @@ def read_channels(path):
     return channels, programmes, orphan
 
 
+def _collect_etree(path):
+    """lxml 이 없을 때의 표준 라이브러리 경로 (인코딩/앞부분 보정 포함)."""
+    import xml.etree.ElementTree as ET2
+    errors = []
+    for encoding in ('utf-8', None):
+        channels = {}
+        programmes = defaultdict(list)
+        orphan = 0
+        try:
+            with open(path, 'rb') as fp:
+                head = fp.read(65536)
+                position = head.find(b'<')
+                fp.seek(position if position > 0 else 0)
+                parser = ET2.XMLParser(encoding=encoding) if encoding else None
+                stack = []
+                for event, element in ET2.iterparse(fp, events=('start', 'end'), parser=parser):
+                    if event == 'start':
+                        stack.append(element)
+                        continue
+                    if stack:
+                        stack.pop()
+                    tag = local_name(element.tag)
+                    if tag == 'channel' and stack:
+                        cid = (element.get('id') or '').strip()
+                        if cid:
+                            channels.setdefault(cid, child_texts(element, 'display-name') or [cid])
+                    elif tag == 'programme' and stack:
+                        cid = (element.get('channel') or '').strip()
+                        if not cid:
+                            orphan += 1
+                        else:
+                            programmes[cid].append((
+                                (element.get('start') or '').strip(),
+                                (element.get('stop') or '').strip(),
+                                first_text(element, 'title'),
+                            ))
+                    element.clear()
+                    try:
+                        stack[-1].remove(element)
+                    except Exception:
+                        pass
+            return channels, programmes, orphan
+        except Exception as exc:
+            errors.append(f'{type(exc).__name__}: {exc}')
+    raise RuntimeError(' / '.join(errors) or 'parse failed')
+
+
+def read_channels(path):
+    """(channels: id->[names], programmes: id->[(start, stop, title)], orphan)."""
+    try:
+        from lxml import etree as ET
+    except ImportError:
+        ET = None
+    if ET is not None:
+        root = _lxml_root(ET, path)
+        if root is not None:
+            return _collect_from_root(root)
+    return _collect_etree(path)
+
+
+def norm(value):
+    text = unicodedata.normalize('NFKC', str(value or '')).strip().lower()
+    text = re.sub(r'[\s\-_./()\[\]{}]+', '', text)
+    for suffix in ('fhd', 'uhd', 'hd'):
+        if text.endswith(suffix) and len(text) > len(suffix):
+            return text[:-len(suffix)]
+    return text
+
+
 def build_vote_index(programmes):
     index = defaultdict(Counter)
     for cid, items in programmes.items():
@@ -131,7 +192,16 @@ def build_vote_index(programmes):
     return index
 
 
-def diagnose(xml_path, source_channels, source_programmes, vote_index, show):
+def file_note(path):
+    try:
+        stat = os.stat(path)
+        return (f'{stat.st_size / 1024 / 1024:.1f} MB, '
+                f'수정 {time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime))}')
+    except Exception:
+        return ''
+
+
+def diagnose(xml_path, source_channels, vote_index, show, save_file=True):
     channels, programmes, orphan = read_channels(xml_path)
     rows = []
     empty = []
@@ -180,7 +250,8 @@ def diagnose(xml_path, source_channels, source_programmes, vote_index, show):
 
     emit()
     emit('=' * 100)
-    emit(f'[{os.path.basename(xml_path)}]  채널 {len(channels)}개 / 편성 {sum(len(v) for v in programmes.values())}건'
+    emit(f'[{os.path.basename(xml_path)}]  {file_note(xml_path)}')
+    emit(f'채널 {len(channels)}개 / 편성 {sum(len(v) for v in programmes.values())}건'
          + (f' / channel 속성 없는 편성 {orphan}건' if orphan else ''))
     emit('=' * 100)
     emit(f'편성표가 붙은 채널 {len(rows)}개 / 편성표가 없는 채널 {len(empty)}개')
@@ -210,14 +281,15 @@ def diagnose(xml_path, source_channels, source_programmes, vote_index, show):
                  f'{row["top_id"][:11]:<12}{(row["source_names"][0] if row["source_names"] else "-")[:22]:<24}'
                  f'({row["count"]}건)')
 
-    report_path = xml_path + '.diag.txt'
-    try:
-        with open(report_path, 'w', encoding='utf-8') as fp:
-            fp.write('\n'.join(lines) + '\n')
-        emit()
-        emit(f'리포트 저장: {report_path}')
-    except Exception as exc:
-        emit(f'리포트 저장 실패: {exc}')
+    if save_file:
+        report_path = xml_path + '.diag.txt'
+        try:
+            with open(report_path, 'w', encoding='utf-8') as fp:
+                fp.write('\n'.join(lines) + '\n')
+            emit()
+            emit(f'리포트 저장: {report_path}')
+        except Exception as exc:
+            emit(f'리포트 저장 실패: {exc}')
 
     return len(suspicious), len(empty)
 
@@ -244,15 +316,31 @@ def main():
         print('원본 XMLTV를 찾지 못했습니다. --source 로 지정해 주세요.')
         return 2
 
-    print(f'원본: {source_path}')
-    source_channels, source_programmes, _ = read_channels(source_path)
+    try:
+        import lxml  # noqa: F401
+        parser_name = 'lxml'
+    except ImportError:
+        parser_name = '표준 xml (lxml 없음)'
+    print(f'파서: {parser_name}')
+    print(f'원본: {source_path} ({file_note(source_path)})')
+
+    try:
+        source_channels, source_programmes, _ = read_channels(source_path)
+    except Exception as exc:
+        print(f'원본 XMLTV를 읽지 못했습니다: {type(exc).__name__}: {exc}')
+        print('myepg 가 아직 파일을 쓰는 중일 수 있습니다. 잠시 후 다시 실행해 보세요.')
+        return 3
+    if not source_channels:
+        print('원본 XMLTV에서 channel 을 찾지 못했습니다. 파일 내용을 확인해 주세요.')
+        return 3
+
     print(f'원본 채널 {len(source_channels)}개 / 편성 {sum(len(v) for v in source_programmes.values())}건')
     vote_index = build_vote_index(source_programmes)
 
     total_suspicious = total_empty = 0
     for xml_path in xml_paths:
-        suspicious, empty = diagnose(xml_path, source_channels, source_programmes,
-                                     vote_index, args.show)
+        suspicious, empty = diagnose(xml_path, source_channels, vote_index,
+                                     args.show, save_file=not args.no_file)
         total_suspicious += suspicious
         total_empty += empty
 
