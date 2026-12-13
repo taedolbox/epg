@@ -201,6 +201,20 @@ def file_note(path):
         return ''
 
 
+def _similar(left, right):
+    """정규화된 두 이름이 같은 채널의 표기 차이로 볼 수 있는지."""
+    if not left or not right:
+        return False
+    if left == right or left in right or right in left:
+        return True
+    common = 0
+    for char_a, char_b in zip(left, right):
+        if char_a != char_b:
+            break
+        common += 1
+    return common >= 2
+
+
 def diagnose(xml_path, source_channels, vote_index, show, save_file=True):
     channels, programmes, orphan = read_channels(xml_path)
     rows = []
@@ -211,24 +225,46 @@ def diagnose(xml_path, source_channels, vote_index, show, save_file=True):
         if not items:
             empty.append((cid, names))
             continue
+
         votes = Counter()
         for start, _stop, title in items:
             votes.update(vote_index.get((start[:14], title.strip()), {}))
 
-        ranking = votes.most_common(3)
+        result_keys = {norm(name) for name in names if norm(name)}
+
+        def source_keys_of(source_id):
+            return {norm(name) for name in source_channels.get(source_id, []) if norm(name)}
+
+        def name_matches(source_id):
+            return bool(result_keys & source_keys_of(source_id))
+
+        def name_similar(source_id):
+            for key in result_keys:
+                for other in source_keys_of(source_id):
+                    if _similar(key, other):
+                        return True
+            return False
+
+        # 같은 프로그램이 여러 제공자에 중복되어 동점이 되는 경우가 많다.
+        # 이름이 맞는 출처를 먼저 고르고, 그다음 편성 수가 많은 쪽을 고른다.
+        ranking = sorted(votes.items(), key=lambda kv: (0 if name_matches(kv[0]) else 1, -kv[1]))
         top_id = ranking[0][0] if ranking else ''
         top_count = ranking[0][1] if ranking else 0
+        second_count = ranking[1][1] if len(ranking) > 1 else 0
         source_names = source_channels.get(top_id, [])
+        name_ok = name_matches(top_id) if top_id else False
 
-        reasons = []
-        result_keys = {norm(name) for name in names if norm(name)}
-        source_keys = {norm(name) for name in source_names if norm(name)}
-        if result_keys and source_keys and not (result_keys & source_keys):
-            reasons.append('이름불일치')
-        if len(ranking) > 1 and ranking[0][1] == ranking[1][1]:
-            reasons.append('출처불명')
-        if top_count < len(items) * 0.8:
-            reasons.append('일부만일치')
+        problems = []
+        if top_count < len(items) * 0.7:
+            problems.append('여러 채널 혼합')
+        elif second_count == top_count and not name_ok:
+            problems.append('출처 동점')
+        if name_ok:
+            notes = []
+        elif top_id and name_similar(top_id):
+            notes = ['표기차이']
+        else:
+            notes = ['이름다름(별칭 확인)']
 
         rows.append({
             'cid': cid,
@@ -237,16 +273,28 @@ def diagnose(xml_path, source_channels, vote_index, show, save_file=True):
             'top_id': top_id,
             'top_count': top_count,
             'source_names': source_names,
-            'reasons': reasons,
+            'problems': problems,
+            'notes': notes,
         })
 
-    suspicious = [row for row in rows if row['reasons']]
-    exact = [row for row in rows if not row['reasons']]
+    bad = [row for row in rows if row['problems']]
+    notes_only = [row for row in rows if not row['problems'] and row['notes']]
+    exact = [row for row in rows if not row['problems'] and not row['notes']]
+    similar_only = [row for row in notes_only if row['notes'] == ['표기차이']]
+    alias_only = [row for row in notes_only if row['notes'] != ['표기차이']]
     lines = []
 
     def emit(text=''):
         lines.append(text)
         print(text)
+
+    def table(source_rows, limit):
+        emit(f'{"결과id":<12}{"결과 채널명":<20}{"편성":>5}  {"원본id":<14}{"원본 채널명":<22}{"일치":>5}  사유')
+        for row in source_rows[:limit]:
+            emit(f'{row["cid"][:11]:<12}{(row["names"][0] if row["names"] else "")[:19]:<20}'
+                 f'{row["count"]:>5}  {row["top_id"][:13]:<14}'
+                 f'{(row["source_names"][0] if row["source_names"] else "-")[:21]:<22}'
+                 f'{row["top_count"]:>5}  {",".join(row["problems"] or row["notes"])}')
 
     emit()
     emit('=' * 100)
@@ -255,17 +303,17 @@ def diagnose(xml_path, source_channels, vote_index, show, save_file=True):
          + (f' / channel 속성 없는 편성 {orphan}건' if orphan else ''))
     emit('=' * 100)
     emit(f'편성표가 붙은 채널 {len(rows)}개 / 편성표가 없는 채널 {len(empty)}개')
-    emit(f'  정상 {len(exact)}개 · 의심 {len(suspicious)}개')
+    emit(f'  정상 {len(exact)}개 · 표기차이 {len(similar_only)}개 · 별칭추정 {len(alias_only)}개 · 문제 {len(bad)}개')
 
-    if suspicious:
+    if bad:
         emit()
-        emit('의심 채널 (결과 채널  ->  실제 편성표 출처)')
-        emit(f'{"결과id":<12}{"결과 채널명":<20}{"편성":>5}  {"원본id":<14}{"원본 채널명":<20}{"일치":>5}  사유')
-        for row in sorted(suspicious, key=lambda r: (-len(r['reasons']), -r['top_count']))[:show]:
-            emit(f'{row["cid"][:11]:<12}{(row["names"][0] if row["names"] else "")[:19]:<20}'
-                 f'{row["count"]:>5}  {row["top_id"][:13]:<14}'
-                 f'{(row["source_names"][0] if row["source_names"] else "-")[:19]:<20}'
-                 f'{row["top_count"]:>5}  {",".join(row["reasons"])}')
+        emit('■ 문제 채널 (편성표가 섞였거나 출처가 불분명)')
+        table(sorted(bad, key=lambda r: -len(r['problems'])), show)
+
+    if notes_only:
+        emit()
+        emit('□ 참고 채널 (같은 채널로 보이나 이름 표기가 다름)')
+        table(notes_only, min(show, 40))
 
     if empty:
         emit()
@@ -291,7 +339,7 @@ def diagnose(xml_path, source_channels, vote_index, show, save_file=True):
         except Exception as exc:
             emit(f'리포트 저장 실패: {exc}')
 
-    return len(suspicious), len(empty)
+    return len(bad), len(empty)
 
 
 def main():
@@ -345,7 +393,7 @@ def main():
         total_empty += empty
 
     print()
-    print(f'전체 요약: 의심 {total_suspicious}개 / 매칭실패 {total_empty}개')
+    print(f'전체 요약: 문제 {total_suspicious}개 / 매칭실패 {total_empty}개')
     return 0
 
 
