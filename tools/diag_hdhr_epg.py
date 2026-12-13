@@ -200,17 +200,36 @@ def read_settings():
 
 
 def read_channels():
+    """채널 표를 읽는다. 예전 DB에 없는 열이 있어도 최대한 읽는다."""
+    table = 'hdhomerun_ff_channel'
     try:
         connection = sqlite3.connect(f'file:{DB_PATH}?mode=ro', uri=True)
         connection.row_factory = sqlite3.Row
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
+        print(f'[안내] DB를 열지 못했습니다: {exc}')
         return []
     try:
+        tables = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if table not in tables:
+            print(f'[안내] {DB_PATH} 에 {table} 표가 없습니다. 표 목록: {sorted(tables)}')
+            return []
+        columns = [row[1] for row in connection.execute(f'PRAGMA table_info({table})')]
+        wanted = ['channel_id', 'guide_number', 'name', 'broadcast_name', 'epg_channel_id',
+                  'epg_channel_name', 'name_override', 'enabled', 'device_id']
+        selected = [column for column in wanted if column in columns]
         rows = connection.execute(
-            'SELECT channel_id, guide_number, name, epg_channel_id, epg_channel_name '
-            'FROM hdhomerun_ff_channel WHERE enabled=1 ORDER BY guide_number').fetchall()
-        return [dict(row) for row in rows]
-    except sqlite3.Error:
+            f"SELECT {', '.join(selected)} FROM {table} ORDER BY channel_id").fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            # 화면 표시 이름은 name_override > epg_channel_name > 수신 이름 순서다.
+            item['display_name'] = (item.get('name_override') or item.get('epg_channel_name')
+                                    or item.get('name') or '')
+            result.append(item)
+        return result
+    except sqlite3.Error as exc:
+        print(f'[안내] 채널 표를 읽지 못했습니다: {exc}')
         return []
     finally:
         connection.close()
@@ -272,7 +291,9 @@ def main():
         else:
             start, stop, title = slot
             counts = votes.get((time.strftime('%Y%m%d%H%M%S', time.localtime(start)), title), Counter())
-            channel_keys = {norm(value) for value in (channel['name'], channel.get('epg_channel_name')) if norm(value)}
+            channel_keys = {norm(value) for value in (channel.get('name'), channel.get('display_name'),
+                                                      channel.get('epg_channel_name'))
+                            if norm(value)}
             matched = [sid for sid in counts if channel_keys & {norm(n) for n in source_names.get(sid, [])}]
             if matched:
                 verdict = '일치'
@@ -304,7 +325,7 @@ def main():
     for row in rows:
         channel = row['channel']
         print(f'{channel.get("guide_number") or "-":<7}'
-              f'{(channel.get("name") or "")[:16]:<18}'
+              f'{(channel.get("display_name") or "")[:16]:<18}'
               f'{(channel.get("epg_channel_id") or "-")[:10]:<12}'
               f'{row["verdict"]:<9}'
               f'{row["source"][:18]:<20}'
@@ -318,7 +339,7 @@ def main():
         print(f'[확인 필요] {len(wrong)}개 채널의 편성이 다른 채널 것으로 보입니다.')
         for row in wrong:
             channel = row['channel']
-            print(f'  {channel.get("guide_number") or "-":<7}{channel.get("name")}'
+            print(f'  {channel.get("guide_number") or "-":<7}{channel.get("display_name")}'
                   f' -> 원본 {row["source"] or "(출처 불명)"} / {row["detail"]}')
     return len(wrong)
 
