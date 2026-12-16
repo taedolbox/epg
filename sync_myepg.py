@@ -9,6 +9,7 @@ programme(편성표)만 MyEPG XMLTV 기준으로 다시 채운다.
 """
 
 import copy
+import difflib
 import hashlib
 import json
 import os
@@ -90,16 +91,62 @@ def _setting_float(key, default=0.5):
         return default
 
 
-def _norm(name):
+_WORD_REPLACEMENTS = (
+    ('홈쇼핑', 'homeshopping'),
+    ('스토리', 'story'),
+    ('스포츠', 'sport'),
+    ('드라마', 'drama'),
+    ('플레이', 'play'),
+    ('플러스', 'plus'),
+    ('무비', 'movie'),
+    ('시네마', 'cinema'),
+    ('뮤직', 'music'),
+    ('쇼핑', 'shopping'),
+    ('샵', 'shop'),
+    ('키즈', 'kids'),
+    ('라이프', 'life'),
+    ('스타', 'star'),
+    ('패션', 'fashion'),
+    ('골프', 'golf'),
+    ('트래블', 'travel'),
+    ('채널', 'channel'),
+)
+
+
+def _norm_basic(name):
     if not name:
         return ''
     value = str(name).strip().lower()
-    value = re.sub(r'[\s\-_./()\[\]]+', '', value)
+    value = re.sub(r'[\s\-_./()\[\]·]+', '', value)
     for suffix in ('fhd', 'uhd', 'hd'):
         if value.endswith(suffix) and len(value) > len(suffix):
             value = value[:-len(suffix)]
             break
     return value
+
+
+def _norm(name):
+    if not name:
+        return ''
+    value = str(name).strip().lower()
+    value = value.replace('＋', '+').replace('+', 'plus')
+    for korean, english in _WORD_REPLACEMENTS:
+        value = value.replace(korean, english)
+    value = value.replace('movies', 'movie').replace('sports', 'sport').replace('dramas', 'drama')
+    value = re.sub(r'[\s\-_./()\[\]·]+', '', value)
+    for suffix in ('fhd', 'uhd', 'hd'):
+        if value.endswith(suffix) and len(value) > len(suffix):
+            value = value[:-len(suffix)]
+            break
+    return value
+
+
+def _name_keys(name):
+    keys = []
+    for key in (_norm(name), _norm_basic(name)):
+        if key and key not in keys:
+            keys.append(key)
+    return keys
 
 
 def _is_channel_number(name):
@@ -229,9 +276,9 @@ def _source_index(root):
             name = display.text.strip()
             if _is_channel_number(name):
                 continue
-            key = _norm(name)
-            if key and key not in by_name:
-                by_name[key] = channel
+            for key in _name_keys(name):
+                if key and key not in by_name:
+                    by_name[key] = channel
 
     for programme in root.findall('programme'):
         programmes[programme.get('channel')].append(programme)
@@ -293,7 +340,24 @@ def _extra_candidates(target, template_channel, hdhr_map):
     return values
 
 
-def _match_channel(template_channel, source_by_name, alias_lookup, extras):
+def _source_primary_name(channel):
+    """myepg 채널의 대표 이름(채널 번호 접두어 없는 깨끗한 이름 우선)."""
+    texts = []
+    for display in channel.findall('display-name'):
+        if display.text and display.text.strip():
+            texts.append(display.text.strip())
+    if not texts:
+        return ''
+    for text in texts:
+        if not _is_channel_number(text) and not re.match(r'^\d+(?:\.\d+)?\s+', text):
+            return text
+    for text in texts:
+        if not _is_channel_number(text):
+            return re.sub(r'^\d+(?:\.\d+)?\s+', '', text).strip() or text
+    return texts[0]
+
+
+def _match_channel(template_channel, source_by_name, alias_lookup, extras, source_keys):
     candidates = []
     # 1순위: 템플릿의 실제 표시 이름
     for display in template_channel.findall('display-name'):
@@ -308,28 +372,86 @@ def _match_channel(template_channel, source_by_name, alias_lookup, extras):
     if cid and not _is_channel_number(cid) and cid not in candidates:
         candidates.append(str(cid))
 
+    # 1) 표기 정규화(한글/영문 단어, +/플러스 등) 후 정확 매칭
     for candidate in candidates:
-        key = _norm(candidate)
-        if not key:
-            continue
-        if key in source_by_name:
-            return source_by_name[key]
-        for alias in alias_lookup.get(key, ()):
+        for key in _name_keys(candidate):
+            if not key:
+                continue
+            if key in source_by_name:
+                return source_by_name[key]
+            for alias in alias_lookup.get(key, ()):
+                if alias in source_by_name:
+                    return source_by_name[alias]
+        for alias in alias_lookup.get(_norm(candidate), ()):
             if alias in source_by_name:
                 return source_by_name[alias]
 
-    # 4순위: 스캔명이 짧게 잘린 경우 접두어 매칭 (예: 소상공인시 -> 소상공인시장TV)
-    source_keys = list(source_by_name.keys())
+    # 2) 접두어 매칭: 8자 스캔명이 잘린 경우 (예: 소상공인시 -> 소상공인시장TV)
     for candidate in candidates:
         if cid and candidate == str(cid):
             continue
-        key = _norm(candidate)
-        if len(key) < 4:
+        for key in _name_keys(candidate):
+            if len(key) < 3:
+                continue
+            hits = [src_key for src_key in source_keys if src_key.startswith(key)]
+            if hits:
+                return source_by_name[min(hits, key=len)]
+
+    # 3) 유사도 매칭: 표기가 조금 다른 경우 (예: 현대홈플러 -> 현대홈쇼핑플러스)
+    best_key = None
+    best_score = 0.0
+    second_score = 0.0
+    for candidate in candidates:
+        if cid and candidate == str(cid):
             continue
-        hits = [src_key for src_key in source_keys if src_key.startswith(key)]
-        if hits:
-            return source_by_name[min(hits, key=len)]
+        for key in _name_keys(candidate):
+            if len(key) < 3:
+                continue
+            for src_key in source_keys:
+                if not src_key or src_key[0] != key[0]:
+                    continue
+                if abs(len(key) - len(src_key)) > max(len(key), len(src_key)) * 0.7:
+                    continue
+                score = difflib.SequenceMatcher(None, key, src_key).ratio()
+                if score > best_score:
+                    second_score = best_score
+                    best_score = score
+                    best_key = src_key
+                elif score > second_score:
+                    second_score = score
+    if best_key is not None and best_score >= 0.72 and (best_score - second_score) >= 0.03:
+        return source_by_name[best_key]
     return None
+
+
+def _apply_hdhomerun_names(name_updates):
+    """매칭된 myepg 이름을 hdhomerun 채널 DB의 epg_channel_name에 자동 반영."""
+    if not name_updates:
+        return 0
+    try:
+        import hdhomerun.model as hr_model
+        if not hasattr(hr_model, 'ChannelStore'):
+            return 0
+        with F.app.app_context():
+            store = hr_model.ChannelStore()
+            channels = {str(c.get('channel_id')): c for c in store.list_channels()}
+            count = 0
+            for cid, name in name_updates.items():
+                if cid not in channels or not name:
+                    continue
+                row = channels[cid]
+                if row.get('epg_channel_id') == cid and row.get('epg_channel_name') == name:
+                    continue
+                try:
+                    store.set_epg(cid, cid, name)
+                    count += 1
+                except Exception:
+                    logger.warning('[EPG-SYNC] failed to update hdhomerun channel %s', cid)
+            return count
+    except Exception:
+        logger.warning('[EPG-SYNC] hdhomerun channel name update skipped')
+        logger.debug('[EPG-SYNC] %s', traceback.format_exc())
+        return 0
 
 
 def _programme_start(programme):
@@ -342,7 +464,7 @@ def _programme_title(programme):
 
 
 def _build_target_tree(target, template_path, source_by_name, source_programmes,
-                       alias_lookup, hdhr_map, min_ratio):
+                       alias_lookup, hdhr_map, min_ratio, name_updates=None):
     if not os.path.exists(template_path):
         raise FileNotFoundError(f'template not found: {template_path}')
 
@@ -354,6 +476,7 @@ def _build_target_tree(target, template_path, source_by_name, source_programmes,
 
     template_channels = root.findall('channel')
     channel_order = {str(ch.get('id')): idx for idx, ch in enumerate(template_channels)}
+    source_keys = list(source_by_name.keys())
 
     matched = 0
     unmatched = []
@@ -362,12 +485,22 @@ def _build_target_tree(target, template_path, source_by_name, source_programmes,
 
     for template_channel in template_channels:
         extras = _extra_candidates(target, template_channel, hdhr_map)
-        source_channel = _match_channel(template_channel, source_by_name, alias_lookup, extras)
+        source_channel = _match_channel(template_channel, source_by_name, alias_lookup, extras, source_keys)
         if source_channel is None:
             name = template_channel.findtext('display-name') or template_channel.get('id')
             unmatched.append(str(name))
             continue
         matched += 1
+        if target == 'hdhomerun' and name_updates is not None:
+            source_name = _source_primary_name(source_channel)
+            if source_name:
+                displays = template_channel.findall('display-name')
+                if displays:
+                    displays[0].text = source_name
+                else:
+                    display = ET.SubElement(template_channel, 'display-name')
+                    display.text = source_name
+                name_updates[str(template_channel.get('id'))] = source_name
         source_id = source_channel.get('id')
         for programme in source_programmes.get(source_id, []):
             new_programme = copy.deepcopy(programme)
@@ -518,6 +651,7 @@ class SyncMyEPG(object):
             prepared = []
             summaries = []
             details = {}
+            hdhr_name_updates = {}
             for target in targets:
                 filename = TARGETS[target]
                 template_path = os.path.join(template_dir, f'{filename}.tpl')
@@ -531,6 +665,7 @@ class SyncMyEPG(object):
                 tree, matched, total, count, unmatched = _build_target_tree(
                     target, template_path, source_by_name, source_programmes,
                     alias_lookup, hdhr_map, min_ratio,
+                    name_updates=hdhr_name_updates if target == 'hdhomerun' else None,
                 )
                 output_path = os.path.join(output_dir, filename)
                 prepared.append((_atomic_write(tree, output_path), output_path))
@@ -545,6 +680,10 @@ class SyncMyEPG(object):
             # 모든 대상 생성이 성공한 뒤에만 실제 파일을 교체한다.
             for tmp_path, output_path in prepared:
                 _backup_and_replace(tmp_path, output_path)
+
+            updated_names = _apply_hdhomerun_names(hdhr_name_updates)
+            if updated_names:
+                logger.info('[EPG-SYNC] hdhomerun channel names updated: %s', updated_names)
 
             now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
             state.update({
