@@ -61,6 +61,9 @@ BUILTIN_ALIASES = {
     'MBC DRAMA': ['MBC DRAMA', 'MBC드라마'],
     'JTBC2': ['JTBC2', 'JTBC 2'],
     'JTBC4': ['JTBC4', 'JTBC 4'],
+    # HDHomeRun 스캔명이 줄여서 들어오는 채널
+    '현대홈플러': ['현대홈쇼핑플러스', '현대홈쇼핑 플러스', '현대홈쇼핑 플러스샵', '현대홈쇼핑+'],
+    '맥스포츠': ['MAXPORTS', 'MAXSPORTS', 'MAX SPORTS'],
 }
 
 
@@ -93,6 +96,8 @@ def _setting_float(key, default=0.5):
 
 _WORD_REPLACEMENTS = (
     ('홈쇼핑', 'homeshopping'),
+    ('맥스포츠', 'maxsport'),
+    ('맥스', 'max'),
     ('스토리', 'story'),
     ('스포츠', 'sport'),
     ('드라마', 'drama'),
@@ -380,7 +385,27 @@ def _match_channel(template_channel, source_by_name, alias_lookup, extras, sourc
             if hits:
                 return source_by_name[min(hits, key=len)]
 
-    # 3) 유사도 매칭: 표기가 조금 다른 경우 (예: 현대홈플러 -> 현대홈쇼핑플러스)
+    # 3) 약칭 매칭: 스캔명이 중간 글자를 생략한 경우 (예: 현대홈플러 -> 현대홈쇼핑플러스)
+    for candidate in candidates:
+        if cid and candidate == str(cid):
+            continue
+        for key in _name_keys(candidate):
+            if len(key) < 4:
+                continue
+            head = key[:2]
+            hits = []
+            for src_key in source_keys:
+                if not src_key or len(src_key) <= len(key) or not src_key.startswith(head):
+                    continue
+                if len(key) / len(src_key) < 0.5:
+                    continue
+                chars = iter(src_key)
+                if all(ch in chars for ch in key):
+                    hits.append(src_key)
+            if hits:
+                return source_by_name[min(hits, key=len)]
+
+    # 4) 유사도 매칭: 표기가 조금 다른 경우 (예: 현대홈플러 -> 현대홈쇼핑플러스)
     best_key = None
     best_score = 0.0
     second_score = 0.0
