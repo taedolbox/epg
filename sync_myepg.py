@@ -340,23 +340,6 @@ def _extra_candidates(target, template_channel, hdhr_map):
     return values
 
 
-def _source_primary_name(channel):
-    """myepg 채널의 대표 이름(채널 번호 접두어 없는 깨끗한 이름 우선)."""
-    texts = []
-    for display in channel.findall('display-name'):
-        if display.text and display.text.strip():
-            texts.append(display.text.strip())
-    if not texts:
-        return ''
-    for text in texts:
-        if not _is_channel_number(text) and not re.match(r'^\d+(?:\.\d+)?\s+', text):
-            return text
-    for text in texts:
-        if not _is_channel_number(text):
-            return re.sub(r'^\d+(?:\.\d+)?\s+', '', text).strip() or text
-    return texts[0]
-
-
 def _match_channel(template_channel, source_by_name, alias_lookup, extras, source_keys):
     candidates = []
     # 1순위: 템플릿의 실제 표시 이름
@@ -424,36 +407,6 @@ def _match_channel(template_channel, source_by_name, alias_lookup, extras, sourc
     return None
 
 
-def _apply_hdhomerun_names(name_updates):
-    """매칭된 myepg 이름을 hdhomerun 채널 DB의 epg_channel_name에 자동 반영."""
-    if not name_updates:
-        return 0
-    try:
-        import hdhomerun.model as hr_model
-        if not hasattr(hr_model, 'ChannelStore'):
-            return 0
-        with F.app.app_context():
-            store = hr_model.ChannelStore()
-            channels = {str(c.get('channel_id')): c for c in store.list_channels()}
-            count = 0
-            for cid, name in name_updates.items():
-                if cid not in channels or not name:
-                    continue
-                row = channels[cid]
-                if row.get('epg_channel_id') == cid and row.get('epg_channel_name') == name:
-                    continue
-                try:
-                    store.set_epg(cid, cid, name)
-                    count += 1
-                except Exception:
-                    logger.warning('[EPG-SYNC] failed to update hdhomerun channel %s', cid)
-            return count
-    except Exception:
-        logger.warning('[EPG-SYNC] hdhomerun channel name update skipped')
-        logger.debug('[EPG-SYNC] %s', traceback.format_exc())
-        return 0
-
-
 def _programme_start(programme):
     return (programme.get('start') or '')[:14]
 
@@ -464,7 +417,7 @@ def _programme_title(programme):
 
 
 def _build_target_tree(target, template_path, source_by_name, source_programmes,
-                       alias_lookup, hdhr_map, min_ratio, name_updates=None):
+                       alias_lookup, hdhr_map, min_ratio):
     if not os.path.exists(template_path):
         raise FileNotFoundError(f'template not found: {template_path}')
 
@@ -491,16 +444,6 @@ def _build_target_tree(target, template_path, source_by_name, source_programmes,
             unmatched.append(str(name))
             continue
         matched += 1
-        if target == 'hdhomerun' and name_updates is not None:
-            source_name = _source_primary_name(source_channel)
-            if source_name:
-                displays = template_channel.findall('display-name')
-                if displays:
-                    displays[0].text = source_name
-                else:
-                    display = ET.SubElement(template_channel, 'display-name')
-                    display.text = source_name
-                name_updates[str(template_channel.get('id'))] = source_name
         source_id = source_channel.get('id')
         for programme in source_programmes.get(source_id, []):
             new_programme = copy.deepcopy(programme)
@@ -651,7 +594,6 @@ class SyncMyEPG(object):
             prepared = []
             summaries = []
             details = {}
-            hdhr_name_updates = {}
             for target in targets:
                 filename = TARGETS[target]
                 template_path = os.path.join(template_dir, f'{filename}.tpl')
@@ -665,7 +607,6 @@ class SyncMyEPG(object):
                 tree, matched, total, count, unmatched = _build_target_tree(
                     target, template_path, source_by_name, source_programmes,
                     alias_lookup, hdhr_map, min_ratio,
-                    name_updates=hdhr_name_updates if target == 'hdhomerun' else None,
                 )
                 output_path = os.path.join(output_dir, filename)
                 prepared.append((_atomic_write(tree, output_path), output_path))
@@ -680,10 +621,6 @@ class SyncMyEPG(object):
             # 모든 대상 생성이 성공한 뒤에만 실제 파일을 교체한다.
             for tmp_path, output_path in prepared:
                 _backup_and_replace(tmp_path, output_path)
-
-            updated_names = _apply_hdhomerun_names(hdhr_name_updates)
-            if updated_names:
-                logger.info('[EPG-SYNC] hdhomerun channel names updated: %s', updated_names)
 
             now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
             state.update({
