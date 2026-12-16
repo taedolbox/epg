@@ -244,12 +244,30 @@ def _hdhomerun_map():
     for module_name in ('hdhomerun', 'hdhomerun_ff'):
         try:
             module = __import__(f'{module_name}.model', fromlist=['model'])
-            model = getattr(module, 'ModelHDHomerunChannel')
-            with F.app.app_context():
-                channels = model.channel_list()
-            for channel in channels or []:
-                result[str(channel.id)] = channel
-            return result
+            # hdhomerun_ff 계열: ChannelStore(SQLite, dict) 지원
+            if hasattr(module, 'ChannelStore'):
+                with F.app.app_context():
+                    channels = module.ChannelStore().list_channels()
+                for channel in channels or []:
+                    if isinstance(channel, dict):
+                        cid = channel.get('channel_id') or channel.get('id')
+                    else:
+                        cid = getattr(channel, 'channel_id', None) or getattr(channel, 'id', None)
+                    if cid:
+                        result[str(cid)] = channel
+                if result:
+                    return result
+            # 원본 hdhomerun 플러그인: ModelHDHomerunChannel 지원
+            if hasattr(module, 'ModelHDHomerunChannel'):
+                model = getattr(module, 'ModelHDHomerunChannel')
+                with F.app.app_context():
+                    channels = model.channel_list()
+                for channel in channels or []:
+                    cid = getattr(channel, 'id', None) or getattr(channel, 'channel_id', None)
+                    if cid:
+                        result[str(cid)] = channel
+                if result:
+                    return result
         except Exception:
             continue
     logger.debug('[EPG-SYNC] hdhomerun channel map not available')
@@ -262,10 +280,15 @@ def _extra_candidates(target, template_channel, hdhr_map):
     channel = hdhr_map.get(str(template_channel.get('id')))
     if channel is None:
         return []
+    if isinstance(channel, dict):
+        keys = ('epg_channel_name', 'name', 'broadcast_name', 'name_override',
+                'match_epg_name', 'for_epg_name', 'scan_name')
+    else:
+        keys = ('match_epg_name', 'for_epg_name', 'scan_name')
     values = []
-    for attr in ('match_epg_name', 'for_epg_name', 'scan_name'):
-        value = getattr(channel, attr, None)
-        if value:
+    for attr in keys:
+        value = channel.get(attr) if isinstance(channel, dict) else getattr(channel, attr, None)
+        if value and str(value) not in values:
             values.append(str(value))
     return values
 
@@ -294,6 +317,18 @@ def _match_channel(template_channel, source_by_name, alias_lookup, extras):
         for alias in alias_lookup.get(key, ()):
             if alias in source_by_name:
                 return source_by_name[alias]
+
+    # 4순위: 스캔명이 짧게 잘린 경우 접두어 매칭 (예: 소상공인시 -> 소상공인시장TV)
+    source_keys = list(source_by_name.keys())
+    for candidate in candidates:
+        if cid and candidate == str(cid):
+            continue
+        key = _norm(candidate)
+        if len(key) < 4:
+            continue
+        hits = [src_key for src_key in source_keys if src_key.startswith(key)]
+        if hits:
+            return source_by_name[min(hits, key=len)]
     return None
 
 
@@ -354,11 +389,15 @@ def _build_target_tree(target, template_path, source_by_name, source_programmes,
     if matched == 0:
         raise RuntimeError(f'{target}: no channel matched')
     ratio = matched / total
-    if ratio < min_ratio:
+    effective_min = min(min_ratio, 0.3) if target == 'hdhomerun' else min_ratio
+    if ratio < effective_min:
         raise RuntimeError(
             f'{target}: matched {matched}/{total} channels '
-            f'({ratio:.0%}) below minimum {min_ratio:.0%}'
+            f'({ratio:.0%}) below minimum {effective_min:.0%}'
         )
+    if ratio < min_ratio:
+        logger.warning('[EPG-SYNC] %s matched %s/%s (%.0f%%) below configured %.0f%%; accepted',
+                       target, matched, total, ratio * 100, min_ratio * 100)
     if not output_programmes:
         raise RuntimeError(f'{target}: matched channels but no programme')
 

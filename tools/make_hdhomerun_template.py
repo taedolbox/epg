@@ -46,6 +46,27 @@ def read_channels(path, include_unused):
     connection.row_factory = sqlite3.Row
     try:
         columns = {row[1] for row in connection.execute(f'PRAGMA table_info({TABLE})')}
+        # 새 hdhomerun(ChannelStore) DB와 구 hdhomerun_ff DB 스키마 모두 지원
+        if 'channel_id' in columns:
+            wanted = ['channel_id', 'guide_number', 'name', 'epg_channel_name',
+                      'name_override', 'group_name', 'manual_group_name', 'selected']
+            selected = [column for column in wanted if column in columns]
+            order = ('CAST(guide_number AS REAL), guide_number'
+                     if 'guide_number' in columns else 'channel_id')
+            rows = connection.execute(
+                f"SELECT {', '.join(selected)} FROM {TABLE} ORDER BY {order}").fetchall()
+            result = []
+            for row in rows:
+                item = dict(row)
+                if not include_unused and 'selected' in item and item.get('selected') == 0:
+                    continue
+                name = (item.get('epg_channel_name') or item.get('name_override')
+                        or item.get('name') or '').strip()
+                if not name:
+                    continue
+                group = (item.get('manual_group_name') or item.get('group_name') or '').strip()
+                result.append({'id': str(item.get('channel_id')), 'name': name, 'group': group})
+            return result
         wanted = ['id', 'use', 'ch_number', 'for_epg_name', 'scan_name', 'group_name']
         selected = [column for column in wanted if column in columns]
         order = 'ch_number, id' if 'ch_number' in columns else 'id'
@@ -151,7 +172,7 @@ def main():
         fp.write(text)
     os.replace(tmp_path, TPL_PATH)
     print(f'템플릿을 새로 썼습니다: {TPL_PATH} ({len(channels)}개 채널)')
-    print('다음: epg 플러그인에서 [강제 재생성] -> hdhomerun_ff 화면 새로 고침')
+    print('다음: epg 플러그인에서 [강제 재생성] -> hdhomerun 화면 새로 고침')
     return 0
 
 
